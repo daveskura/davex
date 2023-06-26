@@ -11,89 +11,17 @@
 """
 from sqlitedave_package.sqlitedave import sqlite_db 
 from postgresdave_package.postgresdave import postgres_db 
-from mysqldave_package.mysqldave import mysql_db 
 from schemawizard_package.schemawizard import schemawiz
 
 import logging
 import sys
-import readchar
-
-
-from enum import Enum
-
-class dbtype(Enum):
-	nodb		= 0
-	Postgres= 1
-	MySQL		= 2
-	SQLite	= 3
-
 class runner():
-	def build_metrics_table(self,sqlite):
-		if not sqlite.does_table_exist(self.metrics_tablehdr_name):
-			logging.info('table ' + self.metrics_tablehdr_name + ' does not exist.  Creating it.')
-			csql = "CREATE TABLE " + self.metrics_tablehdr_name + """ (
-				schema_name text,
-				table_name text,
-				table_comments text
-				)
-			"""
-			sqlite.execute(csql)
 
-		if not sqlite.does_table_exist(self.metrics_table_name):
-			logging.info('table ' + self.metrics_table_name + ' does not exist.  Creating it.')
-			csql = "CREATE TABLE " + self.metrics_table_name + """ (
-				schema_name text,
-				table_name text,
-				field_name text,
-				sample_data text,
-				distinct_values int,
-				indexes text,
-				field_comments text
-				)
-			"""
-			sqlite.execute(csql)
-
-	def table_comment_insert(self,sqlite,schema_name,table_name,table_comments):
-		dsql = 'DELETE FROM ' + self.metrics_tablehdr_name 
-		dsql += " WHERE schema_name ='" + schema_name + "' and table_name='" + table_name + "';"
-		sqlite.execute(dsql)
-
-		isql = 'INSERT INTO ' + self.metrics_tablehdr_name + ' (schema_name,table_name,table_comments) VALUES ('
-		isql += "'" + schema_name + "',"
-		isql += "'" + table_name + "',"
-		isql += "'" + table_comments + "');"
-		sqlite.execute(isql)
-
-	def metric_insert(self,sqlite,schema_name,table_name,field_name,sample_data,distinct_values,indexes,field_comments ):
-
-		sample_data_cln = sample_data
-		if sample_data.find("'") > -1:
-			sample_data_cln = sample_data.replace("'",'`')
-
-		dsql = 'DELETE FROM ' + self.metrics_table_name 
-		dsql += " WHERE schema_name ='" + schema_name + "' and table_name='" + table_name + "' and field_name='" + field_name + "';"
-		sqlite.execute(dsql)
-
-		isql = 'INSERT INTO ' + self.metrics_table_name + ' (schema_name,table_name,field_name,sample_data,distinct_values,indexes,field_comments) VALUES ('
-		isql += "'" + schema_name + "',"
-		isql += "'" + table_name + "',"
-		isql += "'" + field_name + "',"
-		isql += "'" + str(sample_data_cln) + "',"
-		isql += "" + str(distinct_values) + ","
-		isql += "'" + str(indexes) + "',"
-		isql += "'" + str(field_comments) + "' "
-		isql += ');'
-		sqlite.execute(isql)
-
-	def __init__(self,databasetype=dbtype.Postgres,selected_schema='%',selected_table=''):
+	def __init__(self,selected_schema='%',selected_table=''):
 		self.metrics_table_name = 'table_metrics'
 		self.metrics_tablehdr_name = 'table_comments'
 		self.sqlite = sqlite_db()
-
-		if databasetype != dbtype.Postgres:
-			print('this unit is for postgres only')
-			sys.exit(0)
-
+		
 		self.db = postgres_db() 
 
 		self.connect()
@@ -177,7 +105,6 @@ class runner():
 			sql = sql.replace('public',selected_schema)
 			sql = sql.replace('tableowners',selected_table)
 			sql = sql.replace('table_catalog',col_name)
-			sql = sql.replace('my table comments',col_comment)
 			#print(sql)
 			#sys.exit(0)
 			metric_data = self.db.query(sql)			
@@ -190,13 +117,70 @@ class runner():
 				sample_data		= onerow[3]
 				distinct_values= onerow[4]
 				indexes				= onerow[5]
-				ddl_comments 	= onerow[6]
 				
-				self.metric_insert(self.sqlite,selected_schema,selected_table,col_name,sample_data,distinct_values,indexes,ddl_comments )
+				self.metric_insert(self.sqlite,selected_schema,selected_table,col_name,sample_data,distinct_values,indexes,col_comment )
 			
 		print('Analaysis completed. ' + self.metrics_table_name + ' updated with stats from ' + selected_schema + '.' + selected_table)
 
 		self.disconnect()
+
+	def build_metrics_table(self,sqlite):
+		if not sqlite.does_table_exist(self.metrics_tablehdr_name):
+			logging.info('table ' + self.metrics_tablehdr_name + ' does not exist.  Creating it.')
+			csql = "CREATE TABLE " + self.metrics_tablehdr_name + """ (
+				schema_name text,
+				table_name text,
+				table_comments text
+				)
+			"""
+			sqlite.execute(csql)
+
+		if not sqlite.does_table_exist(self.metrics_table_name):
+			logging.info('table ' + self.metrics_table_name + ' does not exist.  Creating it.')
+			csql = "CREATE TABLE " + self.metrics_table_name + """ (
+				schema_name text,
+				table_name text,
+				field_name text,
+				sample_data text,
+				distinct_values int,
+				indexes text,
+				field_comments text
+				)
+			"""
+			sqlite.execute(csql)
+
+	def table_comment_insert(self,sqlite,schema_name,table_name,table_comments):
+		dsql = 'DELETE FROM ' + self.metrics_tablehdr_name 
+		dsql += " WHERE schema_name ='" + schema_name + "' and table_name='" + table_name + "';"
+		sqlite.execute(dsql)
+
+		isql = 'INSERT INTO ' + self.metrics_tablehdr_name + ' (schema_name,table_name,table_comments) VALUES ('
+		isql += "'" + schema_name + "',"
+		isql += "'" + table_name + "',"
+		isql += "'" + table_comments + "');"
+		sqlite.execute(isql)
+
+	def metric_insert(self,sqlite,schema_name,table_name,field_name,sample_data,distinct_values,indexes,field_comments ):
+
+		sample_data_cln = sample_data
+		if sample_data.find("'") > -1:
+			sample_data_cln = sample_data.replace("'",'`')
+
+		dsql = 'DELETE FROM ' + self.metrics_table_name 
+		dsql += " WHERE schema_name ='" + schema_name + "' and table_name='" + table_name + "' and field_name='" + field_name + "';"
+		sqlite.execute(dsql)
+
+		isql = 'INSERT INTO ' + self.metrics_table_name + ' (schema_name,table_name,field_name,sample_data,distinct_values,indexes,field_comments) VALUES ('
+		isql += "'" + schema_name + "',"
+		isql += "'" + table_name + "',"
+		isql += "'" + field_name + "',"
+		isql += "'" + str(sample_data_cln) + "',"
+		isql += "" + str(distinct_values) + ","
+		isql += "'" + str(indexes) + "',"
+		isql += "'" + str(field_comments) + "' "
+		isql += ');'
+		sqlite.execute(isql)
+
 	def connect(self):
 		self.db.connect()
 		logging.info('Connected to ' + self.db.db_conn_dets.dbconnectionstr())
@@ -211,4 +195,4 @@ if __name__ == '__main__':
 	logging.basicConfig(level=logging.INFO)
 	logging.info(" Starting Table Analysis") # 
 
-	runner(dbtype.Postgres,'public','tableowners')
+	runner('public','tableowners')
