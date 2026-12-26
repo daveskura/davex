@@ -4,213 +4,79 @@
 	Connect to Postgres
 	Connect to local sqlite_db
 	read table details
-	calc metrics 
+	calc metrics
 	load metrics to table in sqlite cache tables
 """
-from sqlitedave_package.sqlitedave import sqlite_db 
-from postgresdave_package.postgresdave import postgres_db 
-from schemawizard_package.schemawizard import schemawiz
-
 import logging
-import sys
+
+from davex import supported_types
+from davex.cache import as_text, clean_prefix, open_cache, open_database, quote_name, quote_text, save_profile
+
+DBTYPE = supported_types.dbtype.Postgres
+
+# types that Postgres can't compare, so they are compared as text
+TYPES_AS_TEXT = ('json','xml','point','line','lseg','box','path','polygon','circle')
+
 class runner():
 
-	def __init__(self,cache_prefix='',selected_schema='%',selected_table=''):
-
-		self.cache_schemas_tablename = cache_prefix.lower() + "_schemas"
-		self.cache_tblcounts_tablename = cache_prefix.lower() + "_table_counts"
-
-		self.metrics_table_name = cache_prefix.lower() + 'table_metrics'
-		self.metrics_tablehdr_name = cache_prefix.lower() + 'table_comments'
-
-		self.sqlite = sqlite_db()		
-		self.db = postgres_db(cache_prefix.lower().replace('_','')) 
-
-		self.connect()
-		self.build_metrics_table(self.sqlite)
-		if selected_schema != '':
-			self.sqlite.execute('DELETE FROM ' + self.metrics_table_name + " WHERE schema_name='" + selected_schema + "' and table_name = '" + selected_table + "'")
-		else:
-			self.sqlite.execute('DELETE FROM ' + self.metrics_table_name )
-
-		comment_sql = "select obj_description('" + selected_schema + '.' + selected_table + "'::regclass);"
-		table_comment = self.db.queryone(comment_sql)
-		if not table_comment:
-			table_comment=''
-		self.table_comment_insert(self.sqlite,selected_schema,selected_table,table_comment)
-
-		col_list_sql = """
-			SELECT column_name as field_name,coalesce(col_description((table_schema||'.'||table_name)::regclass::oid, ordinal_position),'') as column_comment
-			FROM INFORMATION_SCHEMA.COLUMNS
-			WHERE table_Schema like '""" + selected_schema + """' and upper(table_name) like upper('""" + selected_table + """')
-			ORDER BY ordinal_position
-		"""
-		data = self.db.query(col_list_sql)
-		for row in data:
-			col_name = row[0]
-			col_comment = row[1]
-			if col_comment.find("'") > -1:
-				col_comment = col_comment.replace("'",'`')
-
-			#-- schema_name, table_name,field_name
-			# ,sample_data,distinct_values,indexes,ddl_comments 
-
-			sql = """
-
-				SELECT
-				'public' as schemaname,
-				'tableowners' as tablename,
-				'table_catalog' as field_name,
-				sample_data,
-				distinct_values,
-				indexes,
-				(SELECT 'my table comments') as ddl_comments
-				FROM 
-				(SELECT count(DISTINCT table_catalog) as distinct_values FROM public.tableowners) distinct_counter
-				LEFT JOIN (
-						SELECT concat('[ ',table_catalog
-								,' ][ ', coalesce(LEAD(table_catalog,1) OVER (ORDER BY table_catalog),'') 
-								,' ][ ', coalesce(LEAD(table_catalog,2) OVER (ORDER BY table_catalog),'') 
-								,' ]') as sample_data 
-						FROM 
-								(SELECT DISTINCT table_catalog::varchar as table_catalog FROM public.tableowners) dist_qry
-						ORDER BY table_catalog
-						limit 1
-						) sampling ON (1=1)
-				LEFT JOIN (
-					SELECT
-							concat(coalesce(indexdef,'')
-							,'; ',coalesce(LEAD(indexdef,1) OVER (ORDER BY indexdef))
-							,'; ',coalesce(LEAD(indexdef,2) OVER (ORDER BY indexdef))
-							,'; ',coalesce(LEAD(indexdef,3) OVER (ORDER BY indexdef))
-							,'; ',coalesce(LEAD(indexdef,4) OVER (ORDER BY indexdef))
-							) as indexes
-					FROM pg_indexes
-									 WHERE schemaname= 'public' 
-													and tablename = 'tableowners'
-													and indexdef like '%(%table_catalog%'
-					) indexqry ON (1=1)        
-	
-
-			"""
-
-			sql = sql.replace('public',selected_schema)
-			sql = sql.replace('tableowners',selected_table)
-			sql = sql.replace('table_catalog',col_name)
-			#print(sql)
-			#sys.exit(0)
-			metric_data = self.db.query(sql)			
-			for onerow in metric_data:
-				"""
-				print('schema_name		= ', selected_schema)
-				print('table_name			= ', selected_table)
-				print('field_name			= ', col_name)
-				"""
-				sample_data		= onerow[3]
-				distinct_values= onerow[4]
-				indexes				= onerow[5]
-				
-				self.metric_insert(self.sqlite,selected_schema,selected_table,col_name,sample_data,distinct_values,indexes,col_comment )
-			
-		print('Analaysis completed. ' + self.metrics_table_name + ' updated with stats from ' + selected_schema + '.' + selected_table)
-
-		self.disconnect()
-
-	def build_metrics_table(self,sqlite):
-		if not sqlite.does_table_exist(self.metrics_tablehdr_name):
-			logging.info('table ' + self.metrics_tablehdr_name + ' does not exist.  Creating it.')
-			csql = "CREATE TABLE " + self.metrics_tablehdr_name + """ (
-				schema_name text,
-				table_name text,
-				row_counts int,
-				table_comments text
-				)
-			"""
-			sqlite.execute(csql)
-
-		if not sqlite.does_table_exist(self.metrics_table_name):
-			logging.info('table ' + self.metrics_table_name + ' does not exist.  Creating it.')
-			csql = "CREATE TABLE " + self.metrics_table_name + """ (
-				schema_name text,
-				table_name text,
-				field_name text,
-				sample_data text,
-				distinct_values int,
-				indexes text,
-				field_comments text
-				)
-			"""
-			sqlite.execute(csql)
-
-	def table_comment_insert(self,sqlite,schema_name,table_name,table_comments):
-		dsql = 'DELETE FROM ' + self.metrics_tablehdr_name 
-		dsql += " WHERE schema_name ='" + schema_name + "' and table_name='" + table_name + "';"
-		sqlite.execute(dsql)
-
-		qry = """
-			SELECT coalesce(counts,0)
-			FROM """ + self.cache_tblcounts_tablename + """
-			WHERE table_schema='public' and table_name='tableowners'
-		"""
-		row_counts = 0
-		qry = qry.replace('public',schema_name)
-		qry = qry.replace('tableowners',table_name)
+	def __init__(self,cache_prefix='',selected_schema='',selected_table='',db=None,sqlite=None):
+		"""Analyze one table.  Pass db to use a connection that is already open."""
+		self.sqlite = sqlite or open_cache()
+		self.db = db or open_database(DBTYPE,clean_prefix(cache_prefix)[:-1])
 		try:
-			row_counts = sqlite.queryone(qry)
-			if not row_counts:
-				row_counts = 0
-		except:
-			qry = """
-				SELECT count(*)
-				FROM public.tableowners
-			"""
-			qry = qry.replace('public',schema_name)
-			qry = qry.replace('tableowners',table_name)
-			row_counts = self.db.queryone(qry)
-			if not row_counts:
-				row_counts = 0
+			row_counts = self.db.queryone('SELECT count(*) FROM ' + self.full_name(selected_schema,selected_table))
+			table_comment = self.table_comment(selected_schema,selected_table)
+			fields = []
+			for col_name, data_type, col_comment in self.columns(selected_schema,selected_table):
+				logging.info('Analyzing ' + col_name)
+				sample_data, distinct_values = self.column_values(selected_schema,selected_table,col_name,data_type)
+				indexes = '; '.join(self.indexes(selected_schema,selected_table,col_name))
+				fields.append((col_name,sample_data,distinct_values,indexes,col_comment))
 
-		isql = 'INSERT INTO ' + self.metrics_tablehdr_name + ' (schema_name,table_name,row_counts,table_comments) VALUES ('
-		isql += "'" + schema_name + "',"
-		isql += "'" + table_name + "',"
-		isql += "" + str(row_counts) + ","
+			save_profile(self.sqlite,cache_prefix,selected_schema,selected_table,row_counts,table_comment,fields)
+		finally:
+			if db is None:
+				self.db.close()
 
-		isql += "'" + table_comments + "');"
-		sqlite.execute(isql)
+		print('Analysis completed. ' + clean_prefix(cache_prefix) + 'table_metrics updated with stats from ' + selected_schema + '.' + selected_table)
 
-	def metric_insert(self,sqlite,schema_name,table_name,field_name,sample_data,distinct_values,indexes,field_comments ):
+	def full_name(self,schema_name,table_name):
+		return quote_name(schema_name,DBTYPE) + '.' + quote_name(table_name,DBTYPE)
 
-		sample_data_cln = sample_data
-		if sample_data.find("'") > -1:
-			sample_data_cln = sample_data.replace("'",'`')
+	def column_values(self,schema_name,table_name,col_name,data_type):
+		"""Return (the first three values as [ a ][ b ][ c ], the number of different values)."""
+		column = self.countable(quote_name(col_name,DBTYPE),data_type)
+		tablename = self.full_name(schema_name,table_name)
+		distinct_values = self.db.queryone('SELECT count(DISTINCT ' + column + ') FROM ' + tablename)
+		samples = self.db.query('SELECT DISTINCT ' + column + ' FROM ' + tablename + ' WHERE ' + quote_name(col_name,DBTYPE) + ' IS NOT NULL ORDER BY 1 LIMIT 3')
+		return ''.join(['[ ' + as_text(row[0]) + ' ]' for row in samples]), distinct_values
 
-		dsql = 'DELETE FROM ' + self.metrics_table_name 
-		dsql += " WHERE schema_name ='" + schema_name + "' and table_name='" + table_name + "' and field_name='" + field_name + "';"
-		sqlite.execute(dsql)
+	def countable(self,column,data_type):
+		return column + '::text' if data_type.lower() in TYPES_AS_TEXT else column
 
-		isql = 'INSERT INTO ' + self.metrics_table_name + ' (schema_name,table_name,field_name,sample_data,distinct_values,indexes,field_comments) VALUES ('
-		isql += "'" + schema_name + "',"
-		isql += "'" + table_name + "',"
-		isql += "'" + field_name + "',"
-		isql += "'" + str(sample_data_cln) + "',"
-		isql += "" + str(distinct_values) + ","
-		isql += "'" + str(indexes) + "',"
-		isql += "'" + str(field_comments) + "' "
-		isql += ');'
-		sqlite.execute(isql)
+	def regclass(self,schema_name,table_name):
+		return quote_text(self.full_name(schema_name,table_name)) + '::regclass'
 
-	def connect(self):
-		self.db.connect()
-		logging.info('Connected to ' + self.db.db_conn_dets.dbconnectionstr())
-		self.sqlite.connect()
-		logging.info('Connected to ' + self.sqlite.db_conn_dets.dbconnectionstr())
+	def table_comment(self,schema_name,table_name):
+		return as_text(self.db.queryone('SELECT obj_description(' + self.regclass(schema_name,table_name) + ",'pg_class')"))
 
-	def disconnect(self):
-		self.sqlite.close()
-		self.db.close()
+	def columns(self,schema_name,table_name):
+		"""Return (name, type, comment) for each column."""
+		data = self.db.query("""
+			SELECT column_name, data_type, col_description(""" + self.regclass(schema_name,table_name) + """, ordinal_position::int)
+			FROM information_schema.columns
+			WHERE table_schema = """ + quote_text(schema_name) + ' and table_name = ' + quote_text(table_name) + """
+			ORDER BY ordinal_position
+		""")
+		return [tuple(as_text(val) for val in row) for row in data]
 
-if __name__ == '__main__':
-	logging.basicConfig(level=logging.INFO)
-	logging.info(" Starting Table Analysis") # 
-
-	runner('demo','public','tableowners')
+	def indexes(self,schema_name,table_name,col_name):
+		"""Return the definitions of the indexes that use a column."""
+		data = self.db.query("""
+			SELECT pg_get_indexdef(i.indexrelid)
+			FROM pg_index i
+				INNER JOIN pg_attribute a ON (a.attrelid = i.indrelid and a.attnum = ANY(i.indkey))
+			WHERE i.indrelid = """ + self.regclass(schema_name,table_name) + ' and a.attname = ' + quote_text(col_name) + """
+			ORDER BY 1
+		""")
+		return [as_text(row[0]) for row in data]

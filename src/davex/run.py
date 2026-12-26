@@ -1,550 +1,250 @@
 """
   Dave Skura, Dec,2022
+
+  A menu for exploring a Postgres or MySQL database.
 """
-from sqlitedave_package.sqlitedave import sqlite_db 
-from postgresdave_package.postgresdave import postgres_db 
-from mysqldave_package.mysqldave import mysql_db 
-
-from davex.PostgresTableAnalysis import runner as Postgres_runner
-from davex.MySQLTableAnalysis import runner as MySQL_runner
-from davex import help,supported_types,SimpleAnalysis
-
-from querychart_package.querychart import charter
+import logging
+import sys
 
 import readchar
 
-import logging
-
-import sys
-
-logging.basicConfig(level=logging.INFO)
+from davex import SimpleAnalysis, supported_types
+from davex.cache import as_text, cache_table, clean_prefix, empty_cache, open_cache, open_database, quote_name, quote_text
+from davex.cache_chart_counts import chart_counts, chart_percent
+from davex.MySQLTableAnalysis import runner as MySQL_runner
+from davex.PostgresTableAnalysis import runner as Postgres_runner
 
 def main():
+	logging.basicConfig(level=logging.INFO)
 	selected_schema = ''
 	selected_table = ''
-	sqlite = sqlite_db()
-	sqlite.connect()
-	db = None # postgres_db() or mysql_db() 
-	dbversion, db, dbtype, cache_prefix = cacheinstancemgr(sqlite).ask_for_instance()
-	
-	selectchar = 'this'
-	while selectchar != '\r':
-		showmenu(dbtype.name,cache_prefix,selected_schema,selected_table)
-		selectchar = readchar.readchar()
+	sqlite = open_cache()
+	db, dbtype, cache_prefix = cacheinstancemgr(sqlite).ask_for_instance()
 
-		if selectchar.upper() == '0':
-			selected_schema, selected_table = Show_cache(sqlite,cache_prefix)
+	try:
+		while True:
+			showmenu(dbtype.name,cache_prefix,selected_schema,selected_table)
+			selectchar = readchar.readchar().lower()
 
-		elif selectchar.upper() == '1':
-			selected_table = ''
-			selected_schema = Show_ListSelectSchemas(dbversion,db,sqlite,cache_prefix,dbtype,False)
+			try:
+				if selectchar == '0':
+					selected_schema, selected_table = Show_cache(sqlite,cache_prefix)
 
-		elif selectchar.upper() == '2':
-			selected_table = ''
-			selected_schema = Show_ListSelectSchemas(dbversion,db,sqlite,cache_prefix,dbtype,True)
+				elif selectchar in ('1','2'):
+					selected_table = ''
+					selected_schema = Show_ListSelectSchemas(db,sqlite,cache_prefix,dbtype,selectchar == '2')
 
-		elif selectchar.upper() == '3':
-			selected_schema, selected_table = Show_ListSelectTables(dbversion,db,sqlite,cache_prefix,dbtype,selected_schema,False)
+				elif selectchar in ('3','4'):
+					selected_schema, selected_table = Show_ListSelectTables(db,sqlite,cache_prefix,dbtype,selected_schema,selectchar == '4')
 
-		elif selectchar.upper() == '4':
-			selected_schema, selected_table = Show_ListSelectTables(dbversion,db,sqlite,cache_prefix,dbtype,selected_schema,True)
+				elif selectchar == '5':
+					SimpleAnalysis.runner(dbtype,cache_prefix,selected_schema,db,sqlite)
 
-		elif selectchar.strip() == '5':
-			logging.info('count tables - strt')
-			SimpleAnalysis.runner(dbtype,cache_prefix,selected_schema)
-			logging.info('count tables - end')
+				elif selectchar in ('6','7','8'):
+					if selected_table == '':
+						print('Select a table first')
+					elif selectchar == '6':
+						BuildShow_tableprofile(db,sqlite,cache_prefix,dbtype,selected_schema,selected_table)
+					elif selectchar == '7':
+						chart_counts(sqlite,cache_prefix,selected_schema,selected_table)
+					else:
+						chart_percent(sqlite,cache_prefix,selected_schema,selected_table)
 
-		elif selectchar.upper() == '6':
-			BuildShow_tableprofile(sqlite,cache_prefix,dbtype,selected_schema,selected_table)
+				elif selectchar == 'x':
+					empty_cache(sqlite,cache_prefix)
+					print('Emptied the cache for ' + cache_prefix[:-1])
 
-		elif selectchar.upper() == '7':
-			grapharoo(cache_prefix,selected_schema,selected_table)
+				else:
+					break
 
-		elif selectchar.upper() == '8':
-			grapharooyou(cache_prefix,selected_schema,selected_table)
+			except Exception as e: # a failed query should not end the menu
+				print(str(e))
+				if dbtype == supported_types.dbtype.Postgres and db.dbconn:
+					db.dbconn.rollback()
+	finally:
+		sqlite.close()
+		db.close()
 
-		elif selectchar.upper() == 'x':
-			logging.info('Emptying cache')
-			tables = sqlite.query("	SELECT name FROM sqlite_master WHERE type = 'table'	")
-			for row in tables:
-				sqlite.execute('drop table ' + row[0])
+def pick_from(headings,rows):
+	"""Show numbered rows, and return the one the user picks, or None."""
+	if len(rows) == 0:
+		print('Nothing to show')
+		return None
 
-		else:
-			sys.exit(0)
+	print('\t'.join(['nbr'] + headings))
+	for nbr, row in enumerate(rows,1):
+		print('\t'.join([str(nbr)] + [as_text(val) for val in row]))
 
-	sqlite.close()
-	db.close()
+	if len(rows) < 10:
+		print('select (nbr):')
+		answer = readchar.readchar()
+	else:
+		answer = input('select (nbr): ')
+
+	answer = answer.strip()
+	if answer.isascii() and answer.isdigit() and 1 <= int(answer) <= len(rows):
+		return rows[int(answer)-1]
+	return None
 
 class cacheinstancemgr():
+	"""The list of databases that have been analyzed, by name.  Connection details are saved separately."""
 	def __init__(self,sqlite):
 		self.sqlite = sqlite
-		self.sqlite.connect()
-		self.cache_prefix = ''
 		self.instance_tablename = 'cache_instances'
-	
+
 	def checkinstancetable(self):
-		if not self.sqlite.does_table_exist(self.instance_tablename):
-			logging.info('table ' + self.instance_tablename + ' does not exist.  Creating it.')
-			csql = "CREATE TABLE " + self.instance_tablename + """ (
-				dbtype integer,
-				databasetype text,
-				instance_name text
-				)
-			"""
-			self.sqlite.execute(csql)
+		self.sqlite.execute('CREATE TABLE IF NOT EXISTS ' + self.instance_tablename + ' (dbtype integer, databasetype text, instance_name text)')
 
 	def add_instance(self,dbtype,instance_name):
 		self.checkinstancetable()
 		self.remove_instance(instance_name)
-		sql = "INSERT INTO " + self.instance_tablename + "(dbtype,databasetype,instance_name) VALUES (" + str(dbtype.value) + ",'" + dbtype.name + "','" + instance_name + "')"
-		self.sqlite.execute(sql)
+		self.sqlite.execute('INSERT INTO ' + self.instance_tablename + '(dbtype,databasetype,instance_name) VALUES (?,?,?)',(dbtype.value,dbtype.name,instance_name))
 
 	def remove_instance(self,instance_name):
-		self.sqlite.execute("DELETE FROM " + self.instance_tablename + " WHERE instance_name ='" + instance_name + "'")
-
-	def get_instance_by_ranknbr(self,instance_rankbnr):
-		instance_name = ''
-		dbtype = None
-		databasetype = ''
-
-		sql = """
-				SELECT instance_name,dbtype,databasetype 
-				FROM (
-					SELECT RANK() OVER (ORDER BY instance_name) as nbr ,instance_name,dbtype,databasetype FROM """ + self.instance_tablename + """ 
-					) L
-				WHERE nbr = """ + instance_rankbnr + """
-				ORDER BY 1
-
-		"""		
-		data = self.sqlite.query(sql)
-		for row in data:
-			instance_name = row[0]
-			dbtype = supported_types.dbtype(int(row[1]))
-			databasetype = row[2]
-			break
-
-		return instance_name,dbtype,databasetype
+		self.sqlite.execute('DELETE FROM ' + self.instance_tablename + ' WHERE instance_name = ?',(instance_name,))
 
 	def ask_for_instance(self):
-		enteringnewinstance = False
+		"""Return (open database connection, its type, cache prefix) for the database the user picks or adds."""
 		self.checkinstancetable()
-		sql = """
-				SELECT *
-				FROM (
-					SELECT 0 as nbr,'New Instance' as instance_name
-					UNION ALL
-					SELECT RANK() OVER (ORDER BY instance_name) as nbr ,instance_name  FROM """ + self.instance_tablename + """ 
-					) L
-				ORDER BY nbr
-				"""
-		#try:
-		data = self.sqlite.export_query_to_str(sql,'\t')
-		datalines = data.split('\n')
-		linecounter = len(datalines) - 2
-		if linecounter > 0:
-			logging.info('Cache Instances:')
-			print(data)
-			linecounter = len(datalines) - 2
-			
-			if linecounter < 10:
-				print('select (nbr):')
-				rnk_nbr = readchar.readchar()
-			else:
-				rnk_nbr = input('select (nbr): ') or '\r'
+		rows = [('New Instance','','')]
+		rows += list(self.sqlite.query('SELECT instance_name,databasetype,dbtype FROM ' + self.instance_tablename + ' ORDER BY instance_name'))
 
-			if (rnk_nbr =='\r' or rnk_nbr =='0'): 
-				enteringnewinstance = True
-			else:
-				cache_instance,dbtype,databasetype = self.get_instance_by_ranknbr(rnk_nbr)
-				if cache_instance == '':
-					enteringnewinstance = True
-
-		else:
-			enteringnewinstance = True
-			
-		#except:
-		#	enteringnewinstance = True
-
-		if enteringnewinstance:
-			print('Give this database a name in the cache')
-			
-			cache_instance = input('cache table prefix: ') or 'Demo'
-
-			print('\nWhat database type are you analyzing:')
-			print('1. Postgres ') 
-			print('2. MySQL ') 
-			selectchar = readchar.readchar()
-
-			print('')
-			db = None
-			if selectchar.upper() == '1':
-				dbtype = supported_types.dbtype.Postgres
-			elif selectchar.upper() == '2':
-				dbtype = supported_types.dbtype.MySQL
-			else:
+		picked = rows[0]
+		if len(rows) > 1:
+			picked = pick_from(['instance_name','type'],[row[:2] for row in rows])
+			if picked is None:
 				sys.exit(0)
+			picked = [row for row in rows if row[:2] == picked][0]
 
-			self.add_instance(dbtype,cache_instance)
-
-		if dbtype == supported_types.dbtype.Postgres:
-			db = postgres_db(cache_instance) 
-		elif dbtype == supported_types.dbtype.MySQL:
-			db = mysql_db(cache_instance)
+		if picked == rows[0]:
+			print('Give this database a name in the cache')
+			cache_instance = (input('cache table prefix: ') or 'Demo').rstrip('_') or 'Demo'
+			dbtype = supported_types.ask_for_dbtype()
 		else:
-			sys.exit(0)
+			cache_instance = picked[0]
+			dbtype = supported_types.dbtype(int(picked[2]))
 
-		db.connect()
+		db = open_database(dbtype,cache_instance)
+		print(dbtype.name + ':' + as_text(db.queryone('SELECT VERSION()')))
+		self.add_instance(dbtype,cache_instance) # only once it has connected
 
-		databaseversion = db.queryone('SELECT VERSION()')
-		dbversion = dbtype.name + ':' + databaseversion
-		print(dbversion) # MySQL:5.6.27-enterprise-commercial-advanced-log
+		return db, dbtype, clean_prefix(cache_instance)
 
-		# cache prefix has an underscore after it
-		cache_prefix = cache_instance + '_'
+def showmenu(dbname,cache_prefix='',selected_schema='',selected_table=''):
+	database_ref = '.'.join([name for name in (dbname,selected_schema,selected_table) if name != ''])
 
-
-		return dbversion, db, dbtype, cache_prefix 
-
-def showmenu(dbname,pcache_prefix='',selected_schema='',selected_table=''):
 	print('')
-	title = '' 
-	database_ref = dbname
-	search_ref = 'Build cache.  Find all schemas and'
-	if selected_schema != '':
-		database_ref += '.' + selected_schema
-		if selected_table != '':
-			database_ref += '.' + selected_table
-		search_ref = 'Build cache.  ' + database_ref 
-	
-	if pcache_prefix == '':
-		cache_prefix = ''
-		title = database_ref + ' :'
-	else:
-		cache_prefix = pcache_prefix
-		title =  database_ref + ' on ' + cache_prefix[:-1] + ' :'
-
-	print(title)
+	print(database_ref + (' on ' + cache_prefix[:-1] if cache_prefix != '' else '') + ' :')
 	print('0. Show local cache')
 	print('1. List/Select schemas in ' + dbname)
 	print('2. List/Select schemas counts ')
 	print('3. List/Select tables in ' + database_ref)
-	print('4. List/Select tables with row counts ' )
-	print('5. Count tables, store in cache.') 
-	if selected_table !='':
+	print('4. List/Select tables with row counts ')
+	print('5. Count tables, store in cache.')
+	if selected_table != '':
 		print('6. Show table details for ' + database_ref)
 		print('7. Graph distinct value counts by field for ' + database_ref)
 		print('8. Graph percent (%) distinct value counts/total rows by field for ' + database_ref)
 
 	print('x. Empty local cache')
+	print('Any other key to exit')
 
-def BuildShow_tableprofile(cache_db,cache_prefix,databasetype,selected_schema,selected_table):
-	metrics_table_name = cache_prefix + 'table_metrics'
-	metrics_tablehdr_name = cache_prefix + 'table_comments'
-	sql = "SELECT COUNT(*) FROM " + metrics_table_name + " WHERE schema_name = '" + selected_schema + "' AND table_name = '" + selected_table + "'"
+def BuildShow_tableprofile(db,cache_db,cache_prefix,databasetype,selected_schema,selected_table):
+	"""Show what is known about a table, analyzing it first if that hasn't been done."""
+	metrics_table = cache_table(cache_db,cache_prefix,'table_metrics')
+	comments_table = cache_table(cache_db,cache_prefix,'table_comments')
+	where = ' WHERE schema_name = ? and table_name = ?'
+	this_table = (selected_schema,selected_table)
 
-	rebuildmetrics = False
-	if not cache_db.does_table_exist(metrics_table_name):
-		rebuildmetrics = True
-	elif cache_db.queryone(sql) == 0:
-		rebuildmetrics = True
+	if cache_db.queryone('SELECT COUNT(*) FROM ' + metrics_table + where,this_table) == 0:
+		analyze = MySQL_runner if databasetype == supported_types.dbtype.MySQL else Postgres_runner
+		analyze(cache_prefix,selected_schema,selected_table,db,cache_db)
 
-	if rebuildmetrics:
-		if databasetype == supported_types.dbtype.MySQL:
-			actor = MySQL_runner(cache_prefix,selected_schema,selected_table)
-		elif databasetype == supported_types.dbtype.Postgres:
-			actor = Postgres_runner(cache_prefix,selected_schema,selected_table)
+	fields = list(cache_db.query('SELECT field_name,sample_data,distinct_values,indexes,field_comments FROM ' + metrics_table + where + ' ORDER BY rowid',this_table))
+	for row_counts, table_comments in cache_db.query('SELECT row_counts,table_comments FROM ' + comments_table + where,this_table):
+		print('Table: ',selected_schema + '.' + selected_table)
+		print('  ',str(len(fields)),' Columns.')
+		print('  ',str(row_counts),' Rows.')
+		print('  ',table_comments,'\n')
 
-	sql = """
-	SELECT schema_name||'.'||table_name as tableref
-		,field_name
-		,sample_data
-		,distinct_values
-		,CASE WHEN indexes = 'None' THEN '' ELSE indexes END as indexes
-		,field_comments
-		,table_comments
-		,row_counts
-	FROM """ + metrics_table_name + """ A
-		INNER JOIN """ + metrics_tablehdr_name + """ B USING (schema_name,table_name)
-	WHERE schema_name='world' and table_name='city'
-	"""
-	sql = sql.replace('world',selected_schema)
-	sql = sql.replace('city',selected_table)
-
-	data = cache_db.query(sql)
-	colcount = 0
-	for row in data:
-		colcount += 1
-
-	header_on = True
-	for row in data:
-		if header_on:
-			print('Table: ',row[0])
-			print('  ',str(colcount),' Columns.')
-			print('  ',str(row[7]),' Rows.')
-			print('  ',row[6],'\n')
-			header_on = False
-
-		print('field name: ',row[1]) # field_name
-		print('Sample data: ',row[2])
-		print('Count of distinct values: ',row[3])
-		print('Indexes: ',row[4])
-		print('DDL/Field comments: ',row[5],'\n')
-
-
+	for field_name, sample_data, distinct_values, indexes, field_comments in fields:
+		print('field name: ',field_name)
+		print('Sample data: ',sample_data)
+		print('Count of distinct values: ',distinct_values)
+		print('Indexes: ',indexes)
+		print('DDL/Field comments: ',field_comments,'\n')
 
 def Show_cache(cache_db,cache_prefix):
-	selected_schema = ''
-	selected_table = ''
-
+	"""Pick a cache table to show, then a row in it.  Returns the row's schema and table."""
 	print('Local cache')
-	sql = """
-		SELECT 
-				RANK() OVER (ORDER BY name) as nbr
-				,name 
-		FROM sqlite_master WHERE type = 'table'	AND name like '%""" + cache_prefix + """%'
-	"""
-	try:
-		data = cache_db.export_query_to_str(sql,'\t')
-	except:
-		data = '\t\n'
+	tables = [row for row in cache_db.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+		if row[0].lower().startswith(cache_prefix.lower())]
+	picked = pick_from(['name'],tables)
+	if picked is None:
+		return '', ''
 
-	print(data)
-	datalines = data.split('\n')
-	linecounter = len(datalines) - 2
-	innerselectchar = ''
-	if linecounter < 10:
-		print('select (nbr):')
-		innerselectchar = readchar.readchar()
-	else:
-		innerselectchar = input('select (nbr): ') or '\r'
+	data = cache_db.query('SELECT * FROM ' + quote_name(picked[0]))
+	columns = [name.lower() for name in data.column_names]
+	rows = list(data)
+	if 'counts' in columns:
+		rows.sort(key=lambda row: row[columns.index('counts')])
 
-	selected_cache_table = ''
-	if innerselectchar != '\r':
-		for row in datalines:
-			flds = row.split('\t')
-			if flds[0].lower() == innerselectchar.lower():
-				selected_cache_table = flds[1]
-				print(selected_cache_table + ':')
+	print(picked[0] + ':')
+	row = pick_from(data.column_names,rows)
+	if row is None:
+		return '', ''
 
-		sql = "SELECT DENSE_RANK() OVER (ORDER BY counts) as nbr,* FROM " + selected_cache_table + " ORDER BY counts "
-		try:
-			data = cache_db.export_query_to_str(sql,'\t')
-			print(data)
-			tableselecter = input('Select Table (nbr): ') or '\r'
-			if tableselecter != '\r':
-				datalines = data.split('\n')
-				for row in datalines:
-					flds = row.split('\t')
-					if flds[0] == tableselecter:
-						if datalines[0].split('\t')[1].lower() == 'table_schema':
-							selected_schema = flds[1]
-						if datalines[0].split('\t')[2].lower() == 'table_name':
-							selected_table = flds[2]
-
-			logging.info('Schema: ' + selected_schema  )
-			if selected_table != '':
-				logging.info('Table: ' + selected_table  )
-		except:
-			data = '\t\n'
-
+	details = dict(zip(columns,row))
+	selected_schema = details.get('table_schema') or details.get('schema_name') or ''
+	selected_table = details.get('table_name') or ''
+	print('.'.join([name for name in (selected_schema,selected_table) if name != '']) + ' selected.')
 	return selected_schema, selected_table
 
-def Show_ListSelectTables(dbversion,db,cache_db,cache_prefix,databasetype,suggested_schema,usecache=False):
-	major_db_version = dbversion.split(':')[1].split('.')[0]
-
-	cache_tblcounts_tablename = cache_prefix + "table_counts"
-	selected_schema = ''
-	selected_table = ''
+def Show_ListSelectTables(db,cache_db,cache_prefix,databasetype,suggested_schema,usecache=False):
+	"""Pick a table, from the saved counts or from the database.  Returns its schema and name."""
 	if usecache:
-
-		try:
-			sql = "SELECT DENSE_RANK() OVER (ORDER BY counts,table_name) as nbr,table_schema,table_name,counts FROM " + cache_tblcounts_tablename 
-			sql += " WHERE table_schema like '%" + suggested_schema + "%'"
-			sql += " ORDER BY counts,table_name "
-			data = cache_db.export_query_to_str(sql,'\t')
-			print(data)
-			tableselecter = input('Select Table (nbr): ') or '\r'
-			if tableselecter != '\r':
-				datalines = data.split('\n')
-				for row in datalines:
-					flds = row.split('\t')
-					if flds[0] == tableselecter:
-						selected_schema = flds[1]
-						selected_table = flds[2]
-
-			if selected_table != '':
-				print(selected_schema + '.' + selected_table + ' selected.')
-		except:
-			print('Cache table ' + cache_tblcounts_tablename + " may not exist yet.  Try build cache first")
-
+		sql = 'SELECT table_schema,table_name,counts FROM ' + cache_table(cache_db,cache_prefix,'table_counts')
+		params = ()
+		if suggested_schema != '':
+			sql += ' WHERE table_schema = ?'
+			params = (suggested_schema,)
+		rows = list(cache_db.query(sql + ' ORDER BY counts,table_schema,table_name',params))
+		if len(rows) == 0:
+			print('There are no counts yet.  Try 5. Count tables first')
+			return suggested_schema, ''
+		picked = pick_from(['table_schema','table_name','counts'],rows)
 	else:
-		if databasetype == supported_types.dbtype.MySQL:
-			if int(major_db_version) < 8:
-				sql = """
-					SELECT
-							(@row_number:=@row_number + 1) AS nbr
-							,table_schema,table_name 
-					FROM (
-							SELECT DISTINCT table_schema,table_name FROM INFORMATION_SCHEMA.TABLES
-							) L,
-							(SELECT @row_number := 0) x
-					WHERE table_schema not in ('performance_schema','sys','information_schema')
-
-				"""
-			else:
-				sql = """
-					SELECT DENSE_RANK() OVER (ORDER BY table_schema,table_name) as nbr,table_schema,table_name FROM INFORMATION_SCHEMA.TABLES
-					WHERE table_schema not in ('performance_schema','sys','information_schema')
-				"""
-		elif databasetype == supported_types.dbtype.Postgres:
-			sql = """
-				SELECT DENSE_RANK() OVER (ORDER BY table_schema,table_name) as nbr,table_schema,table_name FROM INFORMATION_SCHEMA.TABLES
-				WHERE table_schema not in ('pg_catalog','information_schema')
-			"""
-
-		sql += " AND table_schema like '%" + suggested_schema + "%' "				
-		sql += ' ORDER BY table_schema,table_name'
-			
-		data = db.export_query_to_str(sql,'\t')
-		print(data)
-		tableselecter = input('Select Table (nbr): ') or '\r'
-		if tableselecter != '\r':
-			datalines = data.split('\n')
-			for row in datalines:
-				flds = row.split('\t')
-				if flds[0] != 'nbr' and flds[0] != '':
-					if float(flds[0]) == float(tableselecter):
-						selected_schema = flds[1]
-						selected_table = flds[2]
-
-		if selected_table != '':
-			print(selected_schema + '.' + selected_table + ' selected.')
-
-	return selected_schema, selected_table
-
-def Show_ListSelectSchemas(dbversion,db,cache_db,cache_prefix,databasetype,usecache=False):
-	major_db_version = dbversion.split(':')[1].split('.')[0]
-	#print('major_db_version: ' + str(major_db_version)) 
-	cache_schemas_tablename = cache_prefix + "schemas"
-	selected_schema = ''
-	
-	if usecache:
-	
-		try:		
-			sql = "SELECT rowid,A.* FROM " + cache_schemas_tablename + " A order by rowid"
-			data = cache_db.export_query_to_str(sql,'\t')
-			print(data)
-			datalines = data.split('\n')
-			schemacounter = len(datalines) - 2
-
-			if schemacounter < 10:
-				print('select (nbr):')
-				insideselectchar = readchar.readchar()
-			else:
-				insideselectchar = input('select (nbr): ') or '\r'
-			
-			if insideselectchar != '\r':
-				for row in datalines:
-					flds = row.split('\t')
-					if flds[0].lower() == insideselectchar.lower():
-						selected_schema = flds[1]
-						print('You selected ' + selected_schema)
-			print('')
-		except:
-			print("Cache table " + cache_schemas_tablename + " may not exist yet.  Try build cache first")
-
-	else:
-		if databasetype == supported_types.dbtype.MySQL:
-			if int(major_db_version) < 8:
-				sql = """
-					SELECT
-							(@row_number:=@row_number + 1) AS nbr
-							,L.*
-					FROM (
-							SELECT DISTINCT table_schema FROM INFORMATION_SCHEMA.TABLES
-							WHERE table_schema not in ('performance_schema','sys','information_schema')
-							) L,
-							(SELECT @row_number := 0) x
-					ORDER BY table_schema;
-				"""
-			else:
-				sql = """
-					SELECT
-						DENSE_RANK() OVER (ORDER BY table_schema) as nbr
-						,L.*
-					FROM (
-						SELECT DISTINCT table_schema FROM INFORMATION_SCHEMA.TABLES
-						WHERE table_schema not in ('performance_schema','sys','information_schema')
-					)L
-					ORDER BY table_schema
-				"""
-		elif databasetype == supported_types.dbtype.Postgres:
-			sql = """
-				SELECT
-						DENSE_RANK() OVER (ORDER BY table_schema) as nbr
-						,L.*
-				FROM (
-						SELECT DISTINCT table_schema FROM INFORMATION_SCHEMA.TABLES
-						WHERE table_schema not in ('pg_catalog','information_schema')
-				)L
-				ORDER BY table_schema
-			"""
-		#print(sql)
-		
-		#data = db.query(sql)
-		data = db.export_query_to_str(sql,'\t')
-		print(data)
-		datalines = data.split('\n')
-		schemacounter = len(datalines) - 2
-
-		if schemacounter < 10:
-			print('select (nbr):')
-			insideselectchar = readchar.readchar()
+		sql = 'SELECT table_schema,table_name FROM information_schema.tables WHERE table_schema '
+		if suggested_schema != '':
+			sql += '= ' + quote_text(suggested_schema,databasetype)
 		else:
-			insideselectchar = input('select (nbr): ') or '\r'
-		
-		if insideselectchar != '\r':
-			for row in datalines:
-				flds = row.split('\t')
-				if flds[0] != 'nbr' and flds[0] != '':
-					if float(flds[0]) == float(insideselectchar):
-						selected_schema = flds[1]
-						print('You selected ' + selected_schema)
-		print('')
-	return selected_schema
+			sql += 'not in ' + SimpleAnalysis.SYSTEM_SCHEMAS[databasetype]
+		picked = pick_from(['table_schema','table_name'],list(db.query(sql + ' ORDER BY table_schema,table_name')))
 
-def grapharooyou(cache_prefix='',selected_schema='',selected_table=''):
-	title = selected_schema + '.' + selected_table + ' (' + cache_prefix.replace('_','') + ')'
-	xlabel = ''
-	ylabel = 'Diversity Percent (%)'
-	full_tablename = cache_prefix.lower() + 'table_metrics'
-	full_counttablename = cache_prefix.lower() + 'table_counts'
-	sql = """
-		SELECT field_name as field
-				,round(cast(distinct_values as float)/B.Counts*100,2) as diversity_pct
-		FROM """ + full_tablename + """ A
-		INNER JOIN """ + full_counttablename + """ B 
-				ON (A.schema_name=B.TABLE_SCHEMA AND A.table_name = B.TABLE_NAME)
-		WHERE A.schema_name='""" + selected_schema + "' AND	A.table_name='" + selected_table + "'"
+	if picked is None:
+		return suggested_schema, ''
 
-	charter().csv_querybarchart(sql,'',title,xlabel,ylabel,8)
+	selected_schema, selected_table = as_text(picked[0]), as_text(picked[1])
+	print(selected_schema + '.' + selected_table + ' selected.')
+	return selected_schema, selected_table
 
-def grapharoo(cache_prefix='',selected_schema='',selected_table=''):
-	logging.info("cache_prefix " + cache_prefix) # 
-	logging.info("selected_schema " + selected_schema) # 
-	logging.info("selected_table " + selected_table) # 
-	print('')
-	title = selected_schema + '.' + selected_table + ' (' + cache_prefix.replace('_','') + ')'
-	xlabel = ''
-	ylabel = 'Distinct Values'
-	full_tablename = cache_prefix + 'table_metrics'
-	sql = """
-		SELECT field_name as field,distinct_values as counts 
-		FROM """ + full_tablename + """
-		WHERE schema_name='""" + selected_schema + "' AND	table_name='" + selected_table + "'"
+def Show_ListSelectSchemas(db,cache_db,cache_prefix,databasetype,usecache=False):
+	"""Pick a schema, from the saved counts or from the database."""
+	if usecache:
+		rows = list(cache_db.query('SELECT table_schema,counts FROM ' + cache_table(cache_db,cache_prefix,'schemas') + ' ORDER BY table_schema'))
+		if len(rows) == 0:
+			print('There are no counts yet.  Try 5. Count tables first')
+			return ''
+		picked = pick_from(['table_schema','counts'],rows)
+	else:
+		picked = pick_from(['table_schema'],list(db.query('SELECT DISTINCT table_schema FROM information_schema.tables WHERE table_schema not in ' +
+			SimpleAnalysis.SYSTEM_SCHEMAS[databasetype] + ' ORDER BY table_schema')))
 
-	charter().csv_querybarchart(sql,'',title,xlabel,ylabel,8)
+	if picked is None:
+		return ''
 
+	print('You selected ' + as_text(picked[0]))
+	return as_text(picked[0])
 
-
-main()
+if __name__ == '__main__':
+	main()

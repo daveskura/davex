@@ -1,33 +1,87 @@
 [build-system]
-requires = ["hatchling","schemawizard_package","postgresdave_package","mysqldave_package","garbledave_package","sqlitedave_package"]
-
+requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
 name = "davex"
-version = "2.1.12"
+version = "2.2.0"
+description = "Explore and profile Postgres and MySQL databases from the command line."
+readme = "README.md"
+requires-python = ">=3.7"
 dependencies = [
-	'querychart_package >= 2.0.3',
-  'schemawizard_package >= 2.5.1',
-  'postgresdave_package >= 2.0.3',
-  'mysqldave_package >= 2.0.3',
-  'sqlitedave_package >= 2.0.1',
-  'garbledave_package >= 1.0.0 '
+    "sqlitedave_package >= 2.2.0",
+    "postgresdave_package >= 2.1.0",
+    "mysqldave_package >= 2.2.3",
+    "schemawizard_package >= 2.6.2",
+    "readchar >= 4.0.0",
+    "querychart_package >= 2.0.6",
 ]
 authors = [
-  { name="Dave Skura", email="dskura@gmail.com" },
+    { name = "Dave Skura", email = "dskura@gmail.com" },
 ]
-description = "Command line Data Profiling for Postgres, MySQL and sqlite."
-readme = "README.md"
-
-requires-python = ">=3.7"
-
+keywords = ["postgres", "mysql", "data profiling", "database"]
 classifiers = [
     "Programming Language :: Python :: 3",
-    "License :: OSI Approved :: MIT License",
+    "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
     "Operating System :: OS Independent",
+    "Topic :: Database",
 ]
 
 [project.urls]
-"Homepage" = "https://github.com/daveskura/dbx"
-"Author Linkedin" = "https://www.linkedin.com/in/2166883"
+Homepage = "https://github.com/daveskura/davex"
+Changelog = "https://github.com/daveskura/davex/blob/main/CHANGELOG.md"
+"Author LinkedIn" = "https://www.linkedin.com/in/daveskura"
+
+# Only ship the code: no sample data, databases or saved connection files.
+[tool.hatch.build.targets.wheel]
+only-include = [
+    "src/davex/MySQLTableAnalysis.py",
+    "src/davex/PostgresTableAnalysis.py",
+    "src/davex/SimpleAnalysis.py",
+    "src/davex/TableAnalysis.py",
+    "src/davex/__init__.py",
+    "src/davex/cache.py",
+    "src/davex/cache_chart_counts.py",
+    "src/davex/csvtools.py",
+    "src/davex/help.py",
+    "src/davex/mysql_export.py",
+    "src/davex/mysql_extract.py",
+    "src/davex/mysql_import.py",
+    "src/davex/postgres_export.py",
+    "src/davex/postgres_extract.py",
+    "src/davex/postgres_import.py",
+    "src/davex/run.py",
+    "src/davex/sqlite_export.py",
+    "src/davex/sqlite_extract.py",
+    "src/davex/sqlite_import.py",
+    "src/davex/sqliter.py",
+    "src/davex/supported_types.py",
+]
+sources = ["src"]
+
+[tool.hatch.build.targets.sdist]
+only-include = [
+    "src/davex/MySQLTableAnalysis.py",
+    "src/davex/PostgresTableAnalysis.py",
+    "src/davex/SimpleAnalysis.py",
+    "src/davex/TableAnalysis.py",
+    "src/davex/__init__.py",
+    "src/davex/cache.py",
+    "src/davex/cache_chart_counts.py",
+    "src/davex/csvtools.py",
+    "src/davex/help.py",
+    "src/davex/mysql_export.py",
+    "src/davex/mysql_extract.py",
+    "src/davex/mysql_import.py",
+    "src/davex/postgres_export.py",
+    "src/davex/postgres_extract.py",
+    "src/davex/postgres_import.py",
+    "src/davex/run.py",
+    "src/davex/sqlite_export.py",
+    "src/davex/sqlite_extract.py",
+    "src/davex/sqlite_import.py",
+    "src/davex/sqliter.py",
+    "src/davex/supported_types.py",
+    "tests/test_davex.py",
+    "CHANGELOG.md",
+]

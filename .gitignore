@@ -1,4 +1,25 @@
-*.pyc
-*.tsv
+# Saved connections, passwords, logs and local databases
+.schemawiz_config*
+.connection
+.pwd
+.env
+.env.*
+.querylog
+*.log
 local_sqlite_db
-src/dbx/local_sqlite_db
+*.db
+
+# Data files
+*.csv
+*.tsv
+
+# Python generated files
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Builds
+build/
+dist/
+*.egg-info/
